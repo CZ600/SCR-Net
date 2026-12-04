@@ -1,0 +1,17 @@
+# SCR-Net dependencies. Tested with Python 3.12 and PyTorch 2.10 (CUDA 12.8).
+# Install PyTorch for your CUDA version first: https://pytorch.org/get-started/locally/
+torch>=2.3
+numpy>=1.24
+Pillow>=9.0
+albumentations>=1.3,<2      # the training augmentation uses the 1.x transform names
+PyYAML>=6.0
+tqdm>=4.60
+tensorboard>=2.10
+
+# Metrics
+opencv-python>=4.8
+scipy>=1.10
+scikit-image>=0.20
+networkx>=3.0
+# The connectivity metric uses the Zhang-Suen thinning of OpenCV contrib. To install it,
+# replace opencv-python above by opencv-contrib-python (scikit-image is the fallback).

@@ -1,0 +1,59 @@
+SCR-Net — Third-Party Notices
+==============================
+
+Parts of this repository derive from the projects listed below. They keep the
+licenses of their origin; the GNU General Public License v3.0 that covers the
+SCR-Net code (see LICENSE) does not replace those licenses. The original
+copyright headers are retained in the files.
+
+--------------------------------------------------------------------------------
+1. DINOv3
+   Copyright (c) Meta Platforms, Inc. and affiliates
+   https://github.com/facebookresearch/dinov3
+
+   Files
+     scrnet/dinov3/                Vision Transformer backbone, layers, rotary
+                                    position encoding, utilities
+     scrnet/models/adapter.py       spatial prior module, interaction blocks
+     scrnet/models/dora.py          DoRA layer
+     scrnet/models/ms_deform_attn.py, scrnet/models/ops/   (file headers)
+
+   The Vision Transformer code is taken from the DINOv3 repository with import
+   paths adapted; scrnet/dinov3/backbones.py replicates the hyper-parameters of
+   the DINOv3 ViT builders and loads the release weights from a local file. The
+   spatial prior module and the interaction blocks follow the DINOv3
+   implementation of the ViT-Adapter design (Chen et al., 2023,
+   https://github.com/czczup/ViT-Adapter). The DoRA layer follows the DINOv3
+   implementation of DoRA (Liu et al., 2024, https://arxiv.org/abs/2402.09353).
+
+   License: DINOv3 License Agreement. The full text is published with the
+   DINOv3 repository (LICENSE.md, https://github.com/facebookresearch/dinov3).
+   The DINOv3 pretrained weights used by SCR-Net (ViT-L/16, SAT-493M) are
+   provided under the same license.
+
+--------------------------------------------------------------------------------
+2. Deformable DETR — multi-scale deformable attention
+   Copyright (c) 2020 SenseTime. All Rights Reserved.
+   https://github.com/fundamentalvision/Deformable-DETR
+
+   Files
+     scrnet/models/ops/            CUDA / CPU extension sources
+     scrnet/models/ms_deform_attn.py   Python wrapper
+
+   The files are taken from the DINOv3 repository, which carries them with the
+   Deformable DETR copyright header; they are modified only in their import
+   paths and in the removal of the files SCR-Net does not use.
+
+   License: Apache License, Version 2.0. A copy is included in
+   licenses/Apache-2.0.txt.
+
+--------------------------------------------------------------------------------
+3. Evaluation protocols
+
+   scrnet/metrics/apls.py implements the Average Path Length Similarity of the
+   SpaceNet challenge (van Etten et al., 2018, "SpaceNet: A Remote Sensing
+   Dataset and Challenge Series", arXiv:1807.01232). The vertex-matching
+   TOPO-F1 follows the protocol of RoadTracer (Bastani et al., 2018,
+   "RoadTracer: Automatic Extraction of Road Networks from Aerial Images").
+   These are implementations of published protocols and contain no third-party
+   code.

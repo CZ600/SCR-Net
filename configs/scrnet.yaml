@@ -1,0 +1,75 @@
+# SCR-Net training configuration: the protocol of the paper.
+#
+#   python train.py --config configs/scrnet.yaml \
+#       --set dataset_root=/data/deepglobe \
+#       --set dinov3_path=/weights/dinov3_vitl16_pretrain_sat493m-eadcf0ff.pth
+#
+# Any key can be overridden on the command line with --set key=value, and an
+# ablation file (configs/ablation/cN.yaml) can be layered on top with a second
+# --config.
+
+# ---- run -----------------------------------------------------------------------
+name: scrnet
+output_dir: outputs/scrnet
+log_dir: null            # TensorBoard + train.log; default <output_dir>/logs
+resume: auto             # auto: continue from <output_dir>/checkpoints/latest.pth
+seed: null
+device: auto             # auto / cuda / cpu
+
+# ---- data ----------------------------------------------------------------------
+# <dataset_root>/{train,val,test}/{data,seg}; tiles are <id>_sat.<ext> and <id>_mask.png
+dataset_root: /path/to/dataset
+# Local DINOv3 release weights of the frozen backbone (never downloaded)
+dinov3_path: /path/to/dinov3_vitl16_pretrain_sat493m-eadcf0ff.pth
+image_size: [512, 512]   # multiples of 32
+batch_size: 4
+num_workers: 4
+max_train_samples: null  # limit the training tiles (smoke tests)
+foreground_sampler: true # draw training tiles proportionally to their road-pixel ratio
+
+# ---- optimisation: AdamW, linear warm-up then cosine annealing -----------------
+num_epochs: 100
+learning_rate: 2.0e-4
+weight_decay: 1.0e-4
+warmup_epochs: 5         # linear warm-up from 0.1 x learning_rate
+min_learning_rate: 1.0e-6
+gradient_accumulation_steps: 1
+amp: bf16                # bf16 (recommended) / fp16 / fp32
+cudnn_benchmark: true    # fixed tile size: let cuDNN pick the fastest kernels
+
+# ---- objective and two-stage schedule -----------------------------------------
+#   L = L_seg + refinement_loss_weight * L_BRR
+#   L_seg = cross-entropy + seg_dice_weight * soft Dice        (coarse logits)
+#   L_BRR = w_focal * focal + w_dice * soft Dice + w_boundary * boundary   (refined logits)
+# The refinement head joins the objective at epoch index refinement_start_epoch.
+refinement_start_epoch: 30
+seg_dice_weight: 0.25
+refinement_loss_weight: 0.3
+brr_focal_alpha: [0.0226, 0.9774]   # (background, road) focal weights
+brr_focal_gamma: 2.5
+brr_weight_focal: 1.0
+brr_weight_dice: 1.2
+brr_weight_boundary: 0.6
+
+# ---- validation and checkpoints -------------------------------------------------
+val_topology_interval: 5 # every n epochs also compute APLS / TOPO-F1 / Betti on val (0: never; APLS is slow)
+save_interval: 0         # additionally save epoch_XXX.pth every n epochs (0: never)
+log_interval: 10         # TensorBoard scalars every n optimiser steps
+
+# ---- architecture (SCRNetConfig; defaults = the SCR-Net of the paper) ----------
+model:
+  backbone: vitl16       # frozen DINOv3 ViT-L/16
+  use_spm: true          # convolutional spatial prior module
+  use_dora: true
+  dora_rank: 16
+  dora_alpha: 16.0
+  dora_apply_to: [qkv, proj, mlp]
+  use_scp: true          # scale-conditioned projection
+  scp_rank: 128
+  stage_channels: [128, 256, 512, 1024]
+  use_refinement: true   # boundary-guided region refinement (BRR)
+  morph_kernel_size: 5
+  morph_iterations: 1
+  refinement_hidden_channels: 32
+  soft_threshold_temperature: 0.1
+  region_growing_iterations: 3

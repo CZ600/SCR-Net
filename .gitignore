@@ -1,0 +1,38 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+.eggs/
+.pytest_cache/
+.coverage
+htmlcov/
+
+# Compiled deformable-attention extension (python setup.py build_ext --inplace)
+scrnet/models/ops/MultiScaleDeformableAttention*.so
+scrnet/models/ops/MultiScaleDeformableAttention*.pyd
+
+# Weights and training runs
+*.pth
+*.pt
+*.ckpt
+*.tfevents.*
+outputs/
+runs/
+logs/
+*.log
+
+# Caches
+foreground_ratios_cache.json
+
+# Environments
+.venv/
+venv/
+.env
+
+# Editors and operating systems
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db

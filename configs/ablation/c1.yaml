@@ -1,0 +1,10 @@
+# Ablation step C1 of the paper: C0 + spatial prior module (SPM); no DoRA, no SCP, no BRR.
+# Layer it on configs/scrnet.yaml:  python train.py --config configs/scrnet.yaml --config configs/ablation/c1.yaml
+model:
+  use_dora: false
+  use_scp: false
+  use_refinement: false
+# The C0-C3 rows of the paper were trained with the class-weighted cross-entropy
+# objective alone: the soft-Dice term on the coarse logits is part of L_seg only when
+# BRR is enabled. Set 0.25 to use the full model's L_seg instead.
+seg_dice_weight: 0.0

@@ -1,0 +1,13 @@
+# Ablation step C0 of the paper: the bare baseline. Frozen DINOv3 with learnable query
+# tokens instead of the SPM; no DoRA, no SCP, no BRR.
+# Layer it on configs/scrnet.yaml:  python train.py --config configs/scrnet.yaml --config configs/ablation/c0.yaml
+model:
+  use_spm: false
+  use_dora: false
+  use_scp: false
+  use_refinement: false
+# Without the SPM the inputs must be 512x512 (learnable query tokens have a fixed size).
+# The C0-C3 rows of the paper were trained with the class-weighted cross-entropy
+# objective alone: the soft-Dice term on the coarse logits is part of L_seg only when
+# BRR is enabled. Set 0.25 to use the full model's L_seg instead.
+seg_dice_weight: 0.0
