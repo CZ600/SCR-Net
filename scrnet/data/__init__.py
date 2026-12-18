@@ -1,5 +1,5 @@
-"""Road-tile datasets and data loaders."""
+"""Dataset loading, tempered sampling, and road-aware augmentations."""
 
-from .dataset import DataLoaders, RoadTileDataset, create_dataloaders
+from .dataset import RoadSegmentationDataset, build_dataloaders, extract_case_id
 
-__all__ = ["DataLoaders", "RoadTileDataset", "create_dataloaders"]
+__all__ = ["RoadSegmentationDataset", "build_dataloaders", "extract_case_id"]

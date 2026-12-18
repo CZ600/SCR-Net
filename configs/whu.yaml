@@ -1,0 +1,144 @@
+# SCR-Net on WHU-RuR+: the training protocol of the paper.
+#
+#   python train.py --config configs/whu.yaml \
+#       --dataset-root /data/whu-rur-plus \
+#       --pretrained-path /weights/dinov3_vitl16_pretrain_sat493m-eadcf0ff.pth
+#
+# --dataset-root, --pretrained-path and --output-dir override the corresponding
+# keys of this file; see `python train.py --help`.
+
+name: whu
+description: "SCR-Net on WHU-RuR+: the full model, step C4 of the additive ablation"
+
+model:
+  num_classes: 2
+  backbone:
+    name: dinov3_vitl16
+    pretrained_path: /path/to/dinov3_vitl16_pretrain_sat493m-eadcf0ff.pth
+    allow_random_init: false
+    pretrain_size: 512
+    interaction_indexes: [5, 11, 17, 23]
+    use_spm: true
+    road_aware_spm: true
+    export_h2_skip: true
+    conv_inplane: 64
+    deform_num_heads: 16
+    deform_n_points: 4
+    deform_ratio: 0.5
+    with_cffn: true
+    cffn_ratio: 0.25
+    drop_path_rate: 0.2
+    use_extra_extractor: true
+    with_cp: true
+    use_learnable_upsample: true
+    use_gated_fusion: true
+    use_dora: true
+    dora_rank: 16
+    dora_alpha: 16.0
+    dora_dropout: 0.05
+    dora_apply_to: [qkv, proj, mlp]
+    dora_low_rank_forward: true
+    dora_persistent_frozen: true
+  neck:
+    mode: scp_v3
+    shared_dim: 256
+    out_channels: [128, 128, 256, 256]
+    use_scale_context_film: true
+    use_directional_dw: true
+    use_topdown_fpn: false
+    norm: bn
+  decoder:
+    channels: [128, 128, 256, 256]
+    use_bottleneck_context: true
+    dilation_rates: [1, 2, 4]
+    use_h2_refinement: true
+    h2_channels: 64
+    deep_supervision: true
+    norm: bn
+    dropout: 0.0
+  brr:
+    mode: full
+    hidden_channels: 32
+    context_channels: 16
+    max_threshold_shift: 2.0
+    use_adaptive_threshold: true
+    use_soft_morph: false
+    use_bidirectional_diffusion: true
+    morph_mode: smooth_extrema
+    morph_kernel_size: 5
+    morph_iterations: 1
+    morph_temperature: 8.0
+    morph_frozen_se: false
+    diffusion_iterations: 3
+    diffusion_step_scale: 0.40
+    diffusion_strip_kernel: 7
+    geo_fusion_gamma_init: 1.0
+    learnable_geo_fusion_gamma: false
+
+loss:
+  ce_weight: 1.0
+  ce_pos_weight: 1.0
+  label_smoothing: 0.0
+  dice_weight: 1.0
+  batch_dice: true
+  dice_include_bg: false
+  cldice_weight: 0.25
+  cldice_iters: 5
+  cldice_start_epoch: 5
+  boundary_weight: 0.25
+  deep_supervision_weight: 0.2
+  brr_loss_weight: 0.5
+  brr_boundary_sup_weight: 0.35
+  brr_geo_aux_weight: 0.25
+  brr_focal_weight: 0.5
+  brr_focal_gamma: 2.0
+  brr_dice_weight: 1.0
+  brr_cldice_weight: 0.25
+  brr_boundary_weight: 0.3
+
+data:
+  dataset_root: /path/to/whu-rur-plus
+  image_size: [512, 512]
+  crop_mode: resize
+  batch_size: 8
+  val_batch_size: 8
+  num_workers: 4
+  pin_memory: true
+  use_tempered_sampler: true
+  sampler_power: 0.5
+  sampler_min_weight: 0.20
+  use_augmentation: true
+  use_shadow_aug: true
+  use_occlusion_aug: true
+  use_elastic_aug: false
+
+train:
+  seed: 42
+  num_epochs: 100
+  base_lr: 0.0002
+  dora_lr_scale: 0.5
+  min_lr: 0.000001
+  warmup_epochs: 5
+  weight_decay: 0.01
+  grad_clip_norm: 1.0
+  grad_accum_steps: 1
+  brr_start_epoch: 0
+  brr_ramp_epochs: 10
+  device: auto
+  amp: true
+  amp_dtype: bf16
+  cudnn_benchmark: true
+  use_ema: true
+  ema_decay: 0.995
+  ema_warmup_steps: 200
+  val_interval: 1
+  log_interval: 20
+  output_dir: outputs/whu
+  log_dir: outputs/tensorboard
+  resume: auto
+
+infer:
+  mode: resize
+  tta: none
+  threshold: 0.5
+  use_ema_weights: true

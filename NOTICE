@@ -14,8 +14,8 @@ copyright headers are retained in the files.
    Files
      scrnet/dinov3/                Vision Transformer backbone, layers, rotary
                                     position encoding, utilities
-     scrnet/models/adapter.py       spatial prior module, interaction blocks
-     scrnet/models/dora.py          DoRA layer
+     scrnet/models/backbone.py     spatial prior module, interaction blocks
+     scrnet/models/dora.py         DoRA layer
      scrnet/models/ms_deform_attn.py, scrnet/models/ops/   (file headers)
 
    The Vision Transformer code is taken from the DINOv3 repository with import
@@ -48,12 +48,16 @@ copyright headers are retained in the files.
    licenses/Apache-2.0.txt.
 
 --------------------------------------------------------------------------------
-3. Evaluation protocols
+3. Published methods and evaluation protocols
+
+   scrnet/losses/cldice.py implements the soft-clDice loss of Shit et al., 2021,
+   "clDice - a Novel Topology-Preserving Loss Function for Tubular Structure
+   Segmentation" (CVPR 2021).
 
    scrnet/metrics/apls.py implements the Average Path Length Similarity of the
    SpaceNet challenge (van Etten et al., 2018, "SpaceNet: A Remote Sensing
    Dataset and Challenge Series", arXiv:1807.01232). The vertex-matching
    TOPO-F1 follows the protocol of RoadTracer (Bastani et al., 2018,
    "RoadTracer: Automatic Extraction of Road Networks from Aerial Images").
-   These are implementations of published protocols and contain no third-party
-   code.
+   These are implementations of published methods and protocols and contain no
+   third-party code.

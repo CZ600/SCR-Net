@@ -1,62 +1,76 @@
 #!/usr/bin/env python3
-"""Predict road masks with a trained SCR-Net.
+"""Predict road masks with a trained SCR-Net checkpoint.
+
+The model is rebuilt from the configuration stored in the checkpoint, so no DINOv3
+weights are needed.
 
 Example:
-    python predict.py --checkpoint outputs/scrnet/checkpoints/best.pth \
-        --dinov3_path /path/to/dinov3_vitl16_pretrain_sat493m-eadcf0ff.pth \
-        --input_dir /path/to/test/data --output_dir outputs/scrnet/predictions
+    python predict.py --checkpoint outputs/deepglobe/checkpoints/best.pth \
+        --input-dir /data/deepglobe/test/data --output-dir outputs/deepglobe/predictions
 """
 
+from __future__ import annotations
+
 import argparse
-import logging
 import os
 import sys
-import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from scrnet.inference import RoadPredictor  # noqa: E402
+os.environ.setdefault("NO_ALBUMENTATIONS_UPDATE", "1")
+
+from scrnet.config import InferConfig  # noqa: E402
+from scrnet.engine.predictor import SCRNetV2Predictor  # noqa: E402
+
+
+def parse_args() -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description="Run SCR-Net road extraction inference")
+    parser.add_argument("--checkpoint", type=str, required=True, help="Path to best.pth or latest.pth")
+    parser.add_argument("--input-dir", type=str, required=True, help="Directory of input RGB satellite images")
+    parser.add_argument("--output-dir", type=str, required=True, help="Directory to save predicted masks")
+    parser.add_argument("--mode", type=str, default="resize", choices=["resize", "sliding_window"])
+    parser.add_argument("--window-size", type=int, nargs=2, default=[512, 512], help="Sliding window (H W)")
+    parser.add_argument("--stride", type=int, nargs=2, default=[256, 256], help="Sliding window stride (H W)")
+    parser.add_argument("--tta", type=str, default="none", choices=["none", "flip4", "d4_8"])
+    parser.add_argument("--threshold", type=float, default=0.5, help="Road probability threshold")
+    parser.add_argument("--device", type=str, default="auto")
+    parser.add_argument("--no-ema", action="store_true", help="Disable EMA weights if stored in checkpoint")
+    parser.add_argument("--merge-dora", action="store_true", help="Fold DoRA weights into Linear layers for speed")
+    parser.add_argument("--save-probs", action="store_true", help="Also save FP32 probability maps (.npy)")
+    parser.add_argument(
+        "--backbone-weights",
+        type=str,
+        default=None,
+        help="DINOv3 weights; only needed for checkpoints trained with dora_persistent_frozen: false",
+    )
+    return parser.parse_args()
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(
-        description="Predict road masks for every image of a folder.",
-        formatter_class=argparse.ArgumentDefaultsHelpFormatter,
-    )
-    parser.add_argument("--checkpoint", required=True, help="checkpoint to load (best.pth)")
-    parser.add_argument("--dinov3_path", default=None, help="local DINOv3 release weights of the frozen backbone")
-    parser.add_argument("--input_dir", required=True, help="folder with the images to predict")
-    parser.add_argument("--output_dir", required=True, help="output folder: <output_dir>/predict (masks) and <output_dir>/prob (probabilities)")
-    parser.add_argument("--device", default="auto", help="auto, cuda or cpu")
-    parser.add_argument("--threshold", type=float, default=0.8, help="road probability threshold (the paper uses 0.8)")
-    parser.add_argument("--tta", action="store_true", help="average the four flip configurations (test-time augmentation)")
-    parser.add_argument("--no_prob", action="store_true", help="do not save the probability maps")
-    parser.add_argument("--amp", default="fp32", choices=["fp32", "bf16", "fp16"], help="precision on CUDA (bf16 / fp16 use autocast)")
-    parser.add_argument("--image_size", type=int, nargs=2, default=None, help="network input size (default: the training size)")
-    parser.add_argument(
-        "--morph_iterations",
-        type=int,
-        default=None,
-        help="override the number of soft-closing iterations of the refinement head. By default the value the "
-        "model was trained with is read from the checkpoint; the inference script of the original research code "
-        "always used 3, whatever the training value.",
-    )
-    args = parser.parse_args()
-
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(levelname)s - %(message)s")
-    overrides = {"morph_iterations": args.morph_iterations} if args.morph_iterations is not None else None
-    predictor = RoadPredictor(
-        args.checkpoint,
-        args.dinov3_path,
-        device=args.device,
+    args = parse_args()
+    infer_cfg = InferConfig(
+        mode=args.mode,
+        window_size=(args.window_size[0], args.window_size[1]),
+        stride=(args.stride[0], args.stride[1]),
+        tta=args.tta,
         threshold=args.threshold,
-        amp=args.amp,
-        image_size=args.image_size,
-        config_overrides=overrides,
+        use_ema_weights=not args.no_ema,
     )
-    start = time.time()
-    paths = predictor.predict_folder(args.input_dir, args.output_dir, tta=args.tta, save_probability=not args.no_prob)
-    logging.info("%d masks written to %s in %.1fs", len(paths), os.path.join(args.output_dir, "predict"), time.time() - start)
+    predictor = SCRNetV2Predictor.from_checkpoint(
+        checkpoint_path=args.checkpoint,
+        infer_cfg=infer_cfg,
+        device=args.device,
+        use_ema_weights=not args.no_ema,
+        merge_dora=args.merge_dora,
+        backbone_pretrained_override=args.backbone_weights,
+    )
+    records = predictor.predict_directory(
+        input_dir=args.input_dir,
+        output_dir=args.output_dir,
+        threshold=args.threshold,
+        save_probs_npy=args.save_probs,
+    )
+    print(f"Predicted {len(records)} images -> {args.output_dir}")
 
 
 if __name__ == "__main__":

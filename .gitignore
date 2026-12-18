@@ -15,6 +15,7 @@ scrnet/models/ops/MultiScaleDeformableAttention*.pyd
 
 # Weights and training runs
 *.pth
+*.pth.tmp
 *.pt
 *.ckpt
 *.tfevents.*

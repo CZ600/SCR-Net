@@ -2,77 +2,73 @@
 """Train SCR-Net.
 
 Examples:
-    python train.py --config configs/scrnet.yaml \
-        --set dataset_root=/data/deepglobe --set dinov3_path=/weights/dinov3_vitl16_pretrain_sat493m-eadcf0ff.pth
+    python train.py --config configs/deepglobe.yaml \
+        --dataset-root /data/deepglobe \
+        --pretrained-path /weights/dinov3_vitl16_pretrain_sat493m-eadcf0ff.pth
 
-    # an ablation step of the paper: the second file overrides the first
-    python train.py --config configs/scrnet.yaml --config configs/ablation/c3.yaml --set dataset_root=...
+    # an ablation step of the paper
+    python train.py --config configs/ablation/deepglobe_c3.yaml --dataset-root ... --pretrained-path ...
 """
 
+from __future__ import annotations
+
 import argparse
-import copy
 import os
 import sys
 
-import yaml
-
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from scrnet.engine import TrainConfig, Trainer  # noqa: E402
+os.environ.setdefault("NO_ALBUMENTATIONS_UPDATE", "1")
+
+from scrnet.config import load_config, validate_config  # noqa: E402
+from scrnet.engine.trainer import SCRNetV2Trainer  # noqa: E402
 
 
-def deep_merge(base: dict, override: dict) -> dict:
-    """Recursively merge ``override`` into ``base`` (returns a new dict)."""
-    merged = copy.deepcopy(base)
-    for key, value in override.items():
-        if isinstance(value, dict) and isinstance(merged.get(key), dict):
-            merged[key] = deep_merge(merged[key], value)
-        else:
-            merged[key] = value
-    return merged
-
-
-def parse_value(text: str):
-    """``key=value`` with numbers, booleans and null parsed as YAML scalars."""
-    key, _, value = text.partition("=")
-    if not _:
-        raise argparse.ArgumentTypeError(f"expected KEY=VALUE, got {text!r}")
-    return key.strip(), yaml.safe_load(value)
+def parse_args() -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description="Train the SCR-Net road extraction model")
+    parser.add_argument("--config", type=str, required=True, help="Path to the YAML config")
+    parser.add_argument("--dataset-root", type=str, default=None, help="Override data.dataset_root")
+    parser.add_argument("--pretrained-path", type=str, default=None, help="Override model.backbone.pretrained_path")
+    parser.add_argument("--output-dir", type=str, default=None, help="Override train.output_dir")
+    parser.add_argument("--epochs", type=int, default=None, help="Override train.num_epochs")
+    parser.add_argument("--batch-size", type=int, default=None, help="Override data.batch_size")
+    parser.add_argument("--lr", type=float, default=None, help="Override train.base_lr")
+    parser.add_argument("--device", type=str, default=None, help="Override train.device (auto/cuda/cpu)")
+    parser.add_argument("--resume", type=str, default=None, help="Override train.resume (auto/none/path)")
+    parser.add_argument("--seed", type=int, default=None, help="Override train.seed")
+    return parser.parse_args()
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(
-        description="Train SCR-Net from one or more YAML files (later files override earlier ones).",
-        formatter_class=argparse.ArgumentDefaultsHelpFormatter,
-    )
-    parser.add_argument("--config", action="append", required=True, help="training config; repeat to layer override files")
-    parser.add_argument(
-        "--set",
-        action="append",
-        default=[],
-        metavar="KEY=VALUE",
-        help="override any top-level config key, e.g. --set num_epochs=2 (repeatable)",
-    )
-    parser.add_argument("--dataset_root", help="override dataset_root")
-    parser.add_argument("--dinov3_path", help="override dinov3_path (DINOv3 release weights)")
-    parser.add_argument("--output_dir", help="override output_dir")
-    parser.add_argument("--num_epochs", type=int, help="override num_epochs")
-    parser.add_argument("--max_train_samples", type=int, help="override max_train_samples (smoke test)")
-    parser.add_argument("--device", help="override device (auto / cuda / cpu)")
-    args = parser.parse_args()
+    args = parse_args()
+    cfg = load_config(args.config)
 
-    values: dict = {}
-    for path in args.config:
-        with open(path, "r", encoding="utf-8") as f:
-            values = deep_merge(values, yaml.safe_load(f) or {})
-    for text in args.set:
-        key, value = parse_value(text)
-        values[key] = value
-    for key in ("dataset_root", "dinov3_path", "output_dir", "num_epochs", "max_train_samples", "device"):
-        if getattr(args, key) is not None:
-            values[key] = getattr(args, key)
+    if args.dataset_root is not None:
+        cfg.data.dataset_root = args.dataset_root
+    if args.pretrained_path is not None:
+        cfg.model.backbone.pretrained_path = args.pretrained_path
+    if args.output_dir is not None:
+        cfg.train.output_dir = args.output_dir
+    if args.epochs is not None:
+        cfg.train.num_epochs = args.epochs
+    if args.batch_size is not None:
+        cfg.data.batch_size = args.batch_size
+    if args.lr is not None:
+        cfg.train.base_lr = args.lr
+    if args.device is not None:
+        cfg.train.device = args.device
+    if args.resume is not None:
+        cfg.train.resume = args.resume
+    if args.seed is not None:
+        cfg.train.seed = args.seed
 
-    Trainer(TrainConfig.from_dict(values)).fit()
+    validate_config(cfg)
+    trainer = SCRNetV2Trainer(cfg)
+    summary = trainer.fit()
+    print(
+        f"\nTraining finished | best_val_road_iou@0.5 = {summary['best_val_road_iou']:.4f} | "
+        f"best_ckpt = {summary['best_checkpoint']}"
+    )
 
 
 if __name__ == "__main__":

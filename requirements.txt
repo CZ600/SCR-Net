@@ -3,15 +3,13 @@
 torch>=2.3
 numpy>=1.24
 Pillow>=9.0
-albumentations>=1.3,<2      # the training augmentation uses the 1.x transform names
+albumentations>=1.3        # tested with 1.4 and 2.0
 PyYAML>=6.0
-tqdm>=4.60
-tensorboard>=2.10
+tensorboard>=2.10          # optional: only imported when train.log_dir is set
 
 # Metrics
 opencv-python>=4.8
 scipy>=1.10
 scikit-image>=0.20
 networkx>=3.0
-# The connectivity metric uses the Zhang-Suen thinning of OpenCV contrib. To install it,
-# replace opencv-python above by opencv-contrib-python (scikit-image is the fallback).
+# safetensors is only needed to read DINOv3 weights in .safetensors format.

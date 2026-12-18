@@ -1,0 +1,122 @@
+# Additive ablation of the paper on WHU-RuR+, step C2: C1 + DoRA.
+# Same training protocol as configs/whu.yaml (step C4, the full model);
+# only the model switches and the batch settings of this step differ.
+#
+#   python train.py --config configs/ablation/whu_c2.yaml \
+#       --dataset-root /data/whu-rur-plus \
+#       --pretrained-path /weights/dinov3_vitl16_pretrain_sat493m-eadcf0ff.pth
+
+name: whu_c2
+description: "Additive ablation on WHU-RuR+, step C2: C1 + DoRA"
+
+model:
+  num_classes: 2
+  backbone:
+    name: dinov3_vitl16
+    pretrained_path: /path/to/dinov3_vitl16_pretrain_sat493m-eadcf0ff.pth
+    allow_random_init: false
+    pretrain_size: 512
+    interaction_indexes: [5, 11, 17, 23]
+    use_spm: true
+    road_aware_spm: true
+    export_h2_skip: true
+    conv_inplane: 64
+    deform_num_heads: 16
+    deform_n_points: 4
+    deform_ratio: 0.5
+    with_cffn: true
+    cffn_ratio: 0.25
+    drop_path_rate: 0.2
+    use_extra_extractor: true
+    with_cp: true
+    use_learnable_upsample: true
+    use_gated_fusion: true
+    use_dora: true
+    dora_rank: 16
+    dora_alpha: 16.0
+    dora_dropout: 0.05
+    dora_apply_to: [qkv, proj, mlp]
+    dora_low_rank_forward: true
+    dora_persistent_frozen: true
+  neck:
+    mode: simple
+    shared_dim: 256
+    out_channels: [128, 128, 256, 256]
+    use_scale_context_film: false
+    use_directional_dw: false
+    use_topdown_fpn: false
+    norm: bn
+  decoder:
+    channels: [128, 128, 256, 256]
+    use_bottleneck_context: true
+    dilation_rates: [1, 2, 4]
+    use_h2_refinement: true
+    h2_channels: 64
+    deep_supervision: true
+    norm: bn
+    dropout: 0.0
+  brr:
+    mode: none
+
+loss:
+  ce_weight: 1.0
+  ce_pos_weight: 1.0
+  label_smoothing: 0.0
+  dice_weight: 1.0
+  batch_dice: true
+  dice_include_bg: false
+  cldice_weight: 0.25
+  cldice_iters: 5
+  cldice_start_epoch: 5
+  boundary_weight: 0.25
+  deep_supervision_weight: 0.2
+
+data:
+  dataset_root: /path/to/whu-rur-plus
+  image_size: [512, 512]
+  crop_mode: resize
+  batch_size: 8
+  val_batch_size: 8
+  num_workers: 4
+  pin_memory: true
+  use_tempered_sampler: true
+  sampler_power: 0.5
+  sampler_min_weight: 0.20
+  use_augmentation: true
+  use_shadow_aug: true
+  use_occlusion_aug: true
+  use_elastic_aug: false
+
+train:
+  seed: 42
+  num_epochs: 100
+  base_lr: 0.0002
+  dora_lr_scale: 0.5
+  min_lr: 0.000001
+  warmup_epochs: 5
+  weight_decay: 0.01
+  grad_clip_norm: 1.0
+  grad_accum_steps: 1
+  brr_start_epoch: 0
+  brr_ramp_epochs: 10
+  device: auto
+  amp: true
+  amp_dtype: bf16
+  cudnn_benchmark: true
+  compile: true
+  compile_mode: default
+  save_interval: 10
+  use_ema: true
+  ema_decay: 0.995
+  ema_warmup_steps: 200
+  val_interval: 1
+  log_interval: 20
+  output_dir: outputs/ablation/whu_c2
+  log_dir: outputs/tensorboard
+  resume: auto
+
+infer:
+  mode: resize
+  tta: none
+  threshold: 0.5
+  use_ema_weights: true

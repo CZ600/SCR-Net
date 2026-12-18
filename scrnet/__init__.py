@@ -1,43 +1,27 @@
 """SCR-Net: Scale-Conditioned Refinement Network for topology-preserving road extraction.
 
-    from scrnet import RoadPredictor
+    from scrnet import SCRNetV2Predictor
 
-    predictor = RoadPredictor("outputs/scrnet/checkpoints/best.pth", dinov3_path="/weights/dinov3_vitl16.pth")
-    probability, mask = predictor.predict(image_rgb)
+    predictor = SCRNetV2Predictor.from_checkpoint("outputs/deepglobe/checkpoints/best.pth")
+    probability, mask = predictor.predict_mask(image_rgb)   # native-size numpy arrays
+
+Configuration: :class:`ExperimentConfig` (``load_config`` / ``save_config``).
+Model: :func:`build_model` builds :class:`SCRNetV2` from a ``ModelConfig``.
+Training: :class:`~scrnet.engine.trainer.SCRNetV2Trainer`, driven by ``train.py``.
 """
 
-from .models import (
-    BoundaryGuidedRegionRefinement,
-    DoRALinear,
-    HybridDoRAAdapter,
-    ScaleConditionedProjection,
-    SCRNet,
-    SCRNetConfig,
-    Segmenter,
-    UNetDecoder,
-    build_scrnet,
-)
-from .weights import load_scrnet, load_weights, read_checkpoint, save_checkpoint
-from .inference import RoadPredictor, read_image_rgb, write_image
+from .config import ExperimentConfig, load_config, save_config
+from .engine.predictor import SCRNetV2Predictor
+from .models import SCRNetV2, build_model
 
-__version__ = "1.0.0"
+__version__ = "2.0.0"
 
 __all__ = [
-    "BoundaryGuidedRegionRefinement",
-    "DoRALinear",
-    "HybridDoRAAdapter",
-    "RoadPredictor",
-    "ScaleConditionedProjection",
-    "SCRNet",
-    "SCRNetConfig",
-    "Segmenter",
-    "UNetDecoder",
-    "build_scrnet",
-    "load_scrnet",
-    "load_weights",
-    "read_checkpoint",
-    "read_image_rgb",
-    "save_checkpoint",
-    "write_image",
+    "ExperimentConfig",
+    "SCRNetV2",
+    "SCRNetV2Predictor",
+    "build_model",
+    "load_config",
+    "save_config",
     "__version__",
 ]
