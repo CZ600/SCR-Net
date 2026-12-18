@@ -6,11 +6,11 @@
 
 **[中文文档](README_zh.md)**
 
-SCR-Net is an end-to-end framework for extracting road networks from high-resolution remote sensing imagery. It couples a parameter-efficient adaptation of a frozen, satellite-pretrained DINOv3 ViT-L/16 with a refinement head that turns the classical post-processing steps — thresholding, morphological closing and region growing — into differentiable operators, so that the coarse segmentation and the structural clean-up are trained together. This repository contains the model, the training and inference pipeline, and the pixel-level and topological evaluation used in the paper.
+SCR-Net is an end-to-end framework for extracting road networks from high-resolution remote sensing imagery. It couples a parameter-efficient adaptation of a frozen, satellite-pretrained DINOv3 ViT-L/16 with a native-scale convolutional decoder and a refinement head (BRR) that turns the usual post-processing decisions — where to threshold a probability map, where to bridge a gap and where to prune — into differentiable operators trained together with the segmenter. This repository contains the model, the training and inference pipeline, and the pixel-level and topological evaluation used in the paper.
 
 ```
-image ──► ① hybrid DoRA–Adapter encoder ──► ② SCP ──► ③ U-Net decoder ──► ④ BRR ──► refined logits
-          frozen DINOv3 ViT-L/16 + SPM/MSDA   neck      coarse logits      refinement
+image ──► ① hybrid DoRA–Adapter encoder ──► ② SCP ──► ③ native-scale decoder ──► ④ BRR ──► refined logits
+         frozen DINOv3 ViT-L/16 + road-aware SPM   neck      road context bottleneck     refinement
 ```
 
 ## Table of contents
@@ -22,37 +22,41 @@ image ──► ① hybrid DoRA–Adapter encoder ──► ② SCP ──► �
 - [Training](#training)
 - [Inference](#inference)
 - [Evaluation](#evaluation)
-- [Using BRR with other segmenters](#using-brr-with-other-segmenters)
+- [Using BRR with another segmenter](#using-brr-with-another-segmenter)
 - [Checkpoints](#checkpoints)
 - [Repository structure](#repository-structure)
+- [Earlier release](#earlier-release)
 - [License](#license)
 - [Acknowledgements](#acknowledgements)
 - [Citation](#citation)
 
 ## Highlights
 
-- **Hybrid DoRA–Adapter tuning** adapts the frozen DINOv3 encoder to roads from two sides at once: DoRA updates the linear layers of four interaction blocks in a decomposed magnitude-and-direction form, while a convolutional spatial prior is injected into the token stream through multi-scale deformable attention.
-- **Scale-Conditioned Projection (SCP)** bridges the ViT features and a lightweight CNN decoder with a projection shared across scales, a scale-specific one, bounded FiLM modulation, directional depthwise convolutions and a top-down fusion path.
-- **Boundary-guided Region Refinement (BRR)** unifies per-pixel adaptive soft thresholding, learnable soft morphological closing and boundary-gated iterative region growing in one end-to-end trainable module of about 43K parameters.
-- **Joint two-stage training** lets the refinement head and the segmenter co-adapt under one objective.
-- **Topology-aware evaluation** reports pixel metrics together with APLS, TOPO-F1, skeleton connectivity and Betti-number errors.
+- **Hybrid DoRA–Adapter encoder** adapts the frozen DINOv3 encoder to roads from two sides at once: DoRA updates the linear layers of four evenly spaced interaction blocks in a decomposed magnitude-and-direction form, and a road-aware convolutional spatial prior is injected into the token stream through multi-scale deformable attention.
+- **Scale-conditioned projection (SCP)** bridges the ViT features and a compact CNN decoder with per-level projections to small channel widths, a FiLM modulation conditioned on a shared semantic basis, global context and a scale embedding, and scale-adaptive directional depthwise convolutions.
+- **Native-scale decoder** works directly on the strides 4/8/16/32. A road context bottleneck of multi-rate dilated convolutions and strip pooling gives the coarsest level a long-range axial view, and the head recovers the full resolution progressively with an extra stride-2 skip for thin roads.
+- **Boundary-guided region refinement (BRR)** combines a context-aware logit threshold, an explicitly supervised outer-boundary map and boundary-gated bidirectional diffusion. The output is the decoder logits plus a geometric logit update, in a head of 21.6K parameters.
+- **One calibrated objective** trains the decoder head with the same compound loss (cross-entropy, batch soft Dice, soft-clDice, boundary and deep supervision) whether BRR is enabled or not, so the road probability stays calibrated at a single threshold of 0.5. EMA weights are tracked and validated during training.
+- **Topology-aware evaluation** reports pixel metrics, a threshold sweep, APLS, TOPO-F1, skeleton connectivity and Betti-number errors.
 
 ## Method overview
 
-**① Hybrid DoRA–Adapter encoder.** The encoder is initialised from DINOv3 ViT-L/16 pretrained on SAT-493M and stays frozen. DoRA (rank 16) is injected into the QKV, projection and MLP layers of the blocks 2, 6, 15 and 23, so only low-rank factors and per-channel magnitudes are trained. In parallel, a spatial prior module (SPM) extracts convolutional features at strides 4, 8, 16 and 32; the three coarser ones exchange information with the ViT tokens through multi-scale deformable attention, following the ViT-Adapter design. At the end of the encoder a feature fusion stage merges both streams into a four-level pyramid: cascaded sub-pixel upsampling restores the stride-4 and stride-8 levels from the stride-16 tokens, and a learned per-pixel, per-channel gate fuses the upsampled stride-8 prior with the high-resolution stride-4 prior, which keeps the edges of narrow roads sharp.
+**① Hybrid DoRA–Adapter encoder.** The encoder is initialised from DINOv3 ViT-L/16 pretrained on SAT-493M and stays frozen. DoRA (rank 16, dropout 0.05) is injected into the QKV, projection and MLP linear layers of the blocks 5, 11, 17 and 23, so only low-rank factors and per-channel magnitudes are trained. In parallel, a road-aware spatial prior module (SPM) extracts convolutional features at strides 2, 4, 8, 16 and 32 — the stride-4 stage ends with a directional depthwise block — and the three coarser levels exchange information with the ViT tokens of these blocks through multi-scale deformable attention, following the ViT-Adapter design. The fusion stage then merges both streams into a four-level pyramid at the native strides {H/4, H/8, H/16, H/32}: cascaded sub-pixel upsampling restores the stride-4 and stride-8 levels from the stride-16 tokens, and a learned per-pixel, per-channel gate fuses the upsampled stride-8 prior with the high-resolution stride-4 prior. The stride-2 stem feature is handed to the decoder as an additional skip.
 
-**② Scale-conditioned projection.** All four levels leave the encoder in one 1024-channel token space, although roads look very different across strides. At every level SCP applies a 1×1 projection whose weights are shared by all levels and a level-specific 1×1 projection, both into a 128-channel bottleneck. The shared features then modulate the level-specific ones through FiLM whose scale factor is bounded by `tanh`, which keeps the activation stable under bf16 training. A residual block of directional depthwise convolutions (1×5, 5×1 and 3×3 branches) reinforces elongated road structures, and a top-down path with nearest-neighbour upsampling passes semantic context from the deep levels to the shallow ones.
+**② Scale-conditioned projection.** All four levels leave the encoder in the same 1024-channel token space, although roads look very different across strides. At every level SCP applies a 1×1 projection directly to the decoder width (128, 128, 256 and 256 channels). A shared nonlinear basis of 256 channels is computed with weights common to all levels; its global average and a learnable scale embedding pass through a two-layer MLP and modulate the level-specific features through FiLM, `(1 + tanh(γ)) · Z_sp + β`, whose heads are zero-initialised and whose gain stays in (0, 2). A directional block with anisotropic depthwise convolutions (1×7 and 7×1 strips plus a dilated 3×3 at the shallow levels, compact 1×3 and 3×1 at the deep ones) and 1×1 pointwise mixing reinforces elongated road structures under a single residual. The top-down fusion is left to the decoder.
 
-**③ Lightweight U-Net decoder.** Three decoder stages upsample the main stream with 2×2 transposed convolutions, concatenate the skip feature of the same resolution and apply two 3×3 Conv–BN–ReLU blocks. A final 1×1 classifier outputs the coarse two-channel logits at full resolution.
+**③ Native-scale decoder.** A road context bottleneck at H/32 combines three dilated depthwise branches (dilation 1, 2 and 4) with strip pooling. Three decoder stages then upsample the main stream, concatenate the skip feature of the same resolution and refine the sum with residual convolution blocks. The head recovers the full resolution progressively, H/4 → H/2 → H, and fuses the stride-2 stem skip of the encoder, which keeps thin roads sharp. Auxiliary heads at H/8 and H/16 receive deep supervision.
 
-**④ Boundary-guided region refinement.** BRR rewrites the post-processing chain as differentiable operators. A small subnet predicts a per-pixel threshold, giving a soft seed mask. A learnable soft closing based on the product t-norm bridges pixel-scale gaps and removes isolated seeds; the weights of its 5×5 structuring element are trained. A multi-scale boundary branch estimates where roads end, and three weight-shared growing iterations expand the mask only where the boundary confidence is low. A reconstruction head finally combines the grown mask, the road probability, the boundary map and a 16-channel context vector taken from the decoder to produce the refined logits.
+**④ Boundary-guided region refinement.** The decoder logits are refined by a chain of differentiable geometric operators that share a 16-channel context taken from the decoder's last feature and its highest-resolution skip. A small network predicts a per-pixel logit shift Δτ, giving the seed mask M⁰ = σ(logit(P_f) − Δτ); it is zero-initialised, so M⁰ equals the road probability P_f at the start of training. A multi-scale (3×3, 5×5, 7×7) depthwise branch predicts an outer-boundary map B, supervised against Dilate(Y) − Y: B stays 0 inside even 1–2-pixel-wide roads and is 1 along both flanks. Three weight-shared iterations of a recurrent directional refiner (1×7, 7×1, 3×3 and dilated 3×3 convolutions, GroupNorm) then update the mask — a positive signed step grows it where the boundary confidence is low, a negative one prunes it. Finally the refined logits are the decoder logits plus the geometric logit delta `logit(M^R) − logit(P_f)`, so the road probability of the output equals the refined mask M^R.
 
-Training follows a two-stage schedule. The first stage optimises the segmenter alone, so that BRR later receives meaningful probabilities instead of random activations; from `refinement_start_epoch` on, the total objective is
+Training uses the same compound objective for the decoder head whether BRR is enabled or not; the soft-clDice term is switched on after five epochs. BRR is active from the first epoch, and the weight of its loss grows linearly to 1 over the first ten epochs:
 
 ```
-L      = L_seg + 0.3 · L_BRR
-L_seg  = cross-entropy + 0.25 · soft Dice                    (coarse logits)
-L_BRR  = 1.0 · focal(γ = 2.5) + 1.2 · soft Dice + 0.6 · boundary   (refined logits)
+L      = L_main + 0.5 · ramp · L_BRR
+L_main = cross-entropy + 1.0 · batch soft Dice + 0.25 · soft-clDice
+         + 0.25 · Sobel boundary + 0.2 · deep supervision            (decoder logits)
+L_BRR  = 0.5 · focal(γ = 2) + 1.0 · soft Dice + 0.25 · soft-clDice + 0.3 · boundary   (refined logits)
+         + 0.35 · (BCE + Dice) on the boundary map B                 + 0.25 · (Dice + 0.5 · clDice) on M^R
 ```
 
 ## Installation
@@ -65,7 +69,7 @@ conda activate scrnet
 pip install -r requirements.txt
 ```
 
-**2. DINOv3 weights.** The encoder is initialised from the DINOv3 ViT-L/16 model pretrained on SAT-493M (`dinov3_vitl16_pretrain_sat493m-eadcf0ff.pth`). Obtain the file from the [DINOv3 release](https://ai.meta.com/dinov3/) ([GitHub](https://github.com/facebookresearch/dinov3); the DINOv3 License Agreement applies) and pass its local path as `dinov3_path`. Weights are never downloaded at run time.
+**2. DINOv3 weights.** The encoder is initialised from the DINOv3 ViT-L/16 model pretrained on SAT-493M (`dinov3_vitl16_pretrain_sat493m-eadcf0ff.pth`). Obtain the file from the [DINOv3 release](https://ai.meta.com/dinov3/) ([GitHub](https://github.com/facebookresearch/dinov3); the DINOv3 License Agreement applies) and pass its local path as `model.backbone.pretrained_path` (`--pretrained-path` on the command line). Weights are never downloaded at run time. It is only needed for training: a trained checkpoint contains everything inference requires.
 
 **3. Deformable attention operator (optional).** The multi-scale deformable attention of the encoder is shipped with a compiled CUDA extension:
 
@@ -93,155 +97,155 @@ Images and labels are stored per split with the DeepGlobe naming convention (`<i
     └── seg/     # required by the evaluation
 ```
 
-Tiles can have any size: they are resized to the network input for the forward pass and the predictions are resampled back to the native size. The paper uses DeepGlobe Road Extraction (0.5 m, 1024×1024) and WHU-RuR+ (0.3–0.8 m, 1024×1024).
+Tiles can have any size. With `data.crop_mode: resize` (the protocol of the paper) a tile is resized to the network input for the forward pass and the road probability is resampled back to the native size in FP32; `random_crop` is the alternative that trains on native-resolution crops. The paper uses DeepGlobe Road Extraction (0.5 m, 1024×1024) and WHU-RuR+ (0.3–0.8 m, 1024×1024).
 
 ## Training
 
 ### Quick start
 
 ```bash
-python train.py --config configs/scrnet.yaml \
-    --set dataset_root=/data/deepglobe \
-    --set dinov3_path=/weights/dinov3_vitl16_pretrain_sat493m-eadcf0ff.pth
+python train.py --config configs/deepglobe.yaml \
+    --dataset-root /data/deepglobe \
+    --pretrained-path /weights/dinov3_vitl16_pretrain_sat493m-eadcf0ff.pth
 ```
 
-`configs/scrnet.yaml` holds the protocol of the paper. Any top-level key can be overridden with `--set key=value` (values are read as YAML: numbers, `true`/`false`, `null`, lists such as `[512,512]`); a second `--config` file layers on top of the first one and is the way to change architecture keys under `model`.
+`configs/deepglobe.yaml` and `configs/whu.yaml` hold the protocol of the paper for the two benchmarks. Every setting lives in one typed configuration (`scrnet.ExperimentConfig`); the most frequent ones are also command-line options of `train.py` (`--epochs`, `--batch-size`, `--lr`, `--device`, `--resume`, `--seed`, `--output-dir`). To check an installation quickly, copy a config, set `data.max_train_samples` and `data.max_val_samples` to a small number and pass `--epochs 2`.
 
 | Setting | Value | Config key |
 | :--- | :--- | :--- |
-| Input size | 512 × 512 | `image_size` |
-| Batch size | 4 | `batch_size` |
-| Epochs | 100 | `num_epochs` |
-| Refinement head joins | epoch 31 | `refinement_start_epoch: 30` |
-| Optimiser | AdamW, lr 2e-4, weight decay 1e-4 | `learning_rate`, `weight_decay` |
-| Schedule | 5 warm-up epochs from 0.1 × lr, then cosine to 1e-6 | `warmup_epochs`, `min_learning_rate` |
-| Mixed precision | bf16 autocast | `amp: bf16` |
-| Sampling | road-aware weighted sampler | `foreground_sampler` |
-| Objective | `L = L_seg + 0.3 · L_BRR` | `seg_dice_weight`, `refinement_loss_weight`, `brr_*` |
-| Checkpoint selection | best mean road IoU on the validation split | — |
+| Input size | 512 × 512 | `data.image_size` |
+| Batch size | 8 (DeepGlobe: micro-batch 4 × 2 gradient-accumulation steps) | `data.batch_size`, `train.grad_accum_steps` |
+| Epochs | 100 | `train.num_epochs` |
+| Optimiser | AdamW, lr 2e-4 (DoRA parameters: 0.5 ×), weight decay 1e-2, none for norms and biases | `train.base_lr`, `train.dora_lr_scale`, `train.weight_decay` |
+| Schedule | 5 warm-up epochs (linear), then cosine annealing to 1e-6 | `train.warmup_epochs`, `train.min_lr` |
+| Mixed precision | bf16 autocast | `train.amp`, `train.amp_dtype` |
+| Sampling | tempered foreground sampler, floor weight 0.25 (DeepGlobe) / 0.20 (WHU-RuR+) | `data.use_tempered_sampler`, `data.sampler_min_weight` |
+| Objective | `L = L_main + 0.5 · ramp · L_BRR` | `loss.*` |
+| BRR schedule | active from epoch 0, loss weight ramped over 10 epochs | `train.brr_start_epoch`, `train.brr_ramp_epochs` |
+| EMA | decay 0.995, 200 warm-up steps; validation runs on the EMA weights | `train.use_ema`, `train.ema_decay` |
+| Checkpoint selection | best road IoU on the validation split at threshold 0.5 | — |
 
-The reference setup is a single 24 GB GPU (RTX 4090) with bf16 autocast. To check an installation quickly, train on a small subset and let BRR join right away:
-
-```bash
-python train.py --config configs/scrnet.yaml --set dataset_root=... --set dinov3_path=... \
-    --set output_dir=outputs/smoke --set max_train_samples=32 --set num_epochs=2 \
-    --set refinement_start_epoch=1 --set val_topology_interval=1
-```
+The reference setup is a single 24 GB GPU (RTX 4090) with bf16 autocast. The full model has 340.76M weights, of which 37.51M (11.0 %) are trainable; 50.46M of the frozen DINOv3 weights are kept inside the DoRA layers.
 
 ### Outputs and resume
 
 ```
 <output_dir>/
-├── checkpoints/
-│   ├── latest.pth     # weights + optimiser / scheduler state, for resuming
-│   ├── best.pth       # weights of the best validation epoch, for inference
-│   └── epoch_XXX.pth  # every save_interval epochs (0: never)
-└── logs/
-    ├── train.log
-    └── tb/<run>/      # tensorboard --logdir <output_dir>/logs/tb
+├── config_resolved.yaml          # configuration the run was started with
+├── metrics.jsonl                 # validation record of every epoch
+├── train.log
+├── foreground_ratios_cache.json  # road-pixel ratios of the training tiles
+└── checkpoints/
+    ├── latest.pth                # weights + optimiser / scheduler / EMA state, for resuming
+    ├── best.pth                  # best validation epoch, for inference
+    ├── best_stage1.pth           # only with a staged BRR start (train.brr_start_epoch > 0)
+    └── epoch_XXX.pth             # every train.save_interval epochs (10 by default, 0: never)
 ```
 
-Re-running the same command continues from `latest.pth` (`resume: auto`); start over with `--set resume=none`. APLS, TOPO-F1 and the Betti errors are computed on the validation split every `val_topology_interval` epochs and written to TensorBoard.
+TensorBoard event files are written to `<train.log_dir>/<name>/` (`tensorboard --logdir outputs/tensorboard`). Re-running the same command continues from `latest.pth` (`resume: auto`); `--resume none` starts over. At every epoch the EMA weights are validated with one confusion matrix over the whole validation split, at threshold 0.5 and over the sweep of `train.threshold_sweep`, and APLS / TOPO-F1 / Betti errors can be obtained afterwards with `evaluate.py`.
 
 ### Ablation chain
 
-The architecture switches of the model reproduce the additive ablation of the paper. Each file in `configs/ablation/` only changes the switches of its step:
+The additive component ablation of the paper is reproduced with one self-contained configuration per step:
 
 | Step | Configuration |
 | :--- | :--- |
-| `c0` | Frozen DINOv3 with learnable query tokens (no SPM), plain projection, no DoRA, no BRR |
-| `c1` | + spatial prior module (SPM) |
-| `c2` | + DoRA |
-| `c3` | + scale-conditioned projection (SCP) |
-| `c4` | + BRR — the full SCR-Net (`configs/scrnet.yaml`) |
+| `deepglobe_c0`, `whu_c0` | frozen DINOv3 with learnable query tokens (no SPM), no DoRA, plain 1×1 projection, no BRR |
+| `deepglobe_c1`, `whu_c1` | + road-aware spatial prior module (SPM) |
+| `deepglobe_c2`, `whu_c2` | + DoRA |
+| `deepglobe_c3`, `whu_c3` | + scale-conditioned projection (SCP) |
+| `deepglobe.yaml`, `whu.yaml` | + BRR — the full SCR-Net (step C4) |
 
 ```bash
-python train.py --config configs/scrnet.yaml --config configs/ablation/c3.yaml --set dataset_root=...
+python train.py --config configs/ablation/deepglobe_c3.yaml \
+    --dataset-root /data/deepglobe \
+    --pretrained-path /weights/dinov3_vitl16_pretrain_sat493m-eadcf0ff.pth
 ```
 
-Two things to know about this chain. Without the SPM, `c0` expects 512×512 inputs because its query tokens have a fixed size. And the ablation files set `seg_dice_weight: 0.0`: the C0–C3 models of the paper were trained with the class-weighted cross-entropy alone, while the soft-Dice term belongs to the objective of the full model.
+On DeepGlobe the steps C0–C3 are trained with a batch size of 8, while the full model uses a micro-batch of 4 with 2 gradient-accumulation steps (the same effective batch of 8), because of the full-resolution BRR activations.
+
+The refinement operators are switches of `model.brr`, which makes the internal variants of BRR a one-line change in a copy of a config: `diffusion_iterations: 0` disables the diffusion stage (the N = 0 variant of the paper), `use_adaptive_threshold: false` removes the adaptive threshold, `diffusion_use_pruning: false` leaves growth only, `use_soft_morph: true` inserts a differentiable soft closing, and `mode: conv_only` replaces BRR by a plain two-layer convolutional refiner of matching size that is trained under the same objective.
 
 ## Inference
 
 ### Command line
 
 ```bash
-python predict.py --checkpoint outputs/scrnet/checkpoints/best.pth \
-    --dinov3_path /weights/dinov3_vitl16_pretrain_sat493m-eadcf0ff.pth \
-    --input_dir /data/deepglobe/test/data \
-    --output_dir outputs/scrnet/predictions
+python predict.py --checkpoint outputs/deepglobe/checkpoints/best.pth \
+    --input-dir /data/deepglobe/test/data \
+    --output-dir outputs/deepglobe/predictions
 ```
 
 | Option | Meaning |
 | :--- | :--- |
-| `--threshold` | road probability threshold applied to the full-resolution probability (default 0.8, the value of the paper) |
-| `--tta` | average the four flip configurations (used only in the threshold sensitivity analysis of the paper) |
-| `--no_prob` | do not write the probability maps |
-| `--amp bf16` | run under bf16 autocast on CUDA (default full precision) |
-| `--image_size H W` | network input size (default: the training size recorded in the checkpoint) |
+| `--threshold` | road probability threshold applied to the native-resolution probability (default 0.5, the value of the paper) |
+| `--tta flip4` \| `--tta d4_8` | average the predictions of the four flip / eight dihedral views in FP32 (used in the threshold sensitivity analysis of the paper) |
+| `--mode sliding_window` | native-resolution tiled inference with Gaussian overlap blending (`--window-size`, `--stride`) instead of resizing the tile |
+| `--no-ema` | use the raw weights instead of the EMA weights stored in the checkpoint |
+| `--merge-dora` | fold the DoRA layers into plain linear layers for faster inference |
+| `--save-probs` | also write the FP32 probability maps (`<output_dir>/probs/<id>_prob.npy`) |
+| `--device` | auto (default), cuda or cpu |
 
-The pipeline follows the evaluation protocol of the paper: the tile is resized to the network size, the road probability is quantised to uint8, resampled to the native tile size with bilinear interpolation and thresholded there. Masks are written to `<output_dir>/predict/<id>_pred.png` (0 / 255) and probabilities to `<output_dir>/prob/<id>_prob.png`.
+The default pipeline follows the evaluation protocol of the paper: the tile is resized to the network input size recorded in the checkpoint (512×512), the road probability is computed in FP32, resampled to the native tile size with bilinear interpolation and thresholded there. Masks are written to `<output_dir>/masks/<id>_pred.png` (0 / 255).
 
 ### Python
 
 ```python
-from scrnet import RoadPredictor, read_image_rgb
+from scrnet import SCRNetV2Predictor
 
-predictor = RoadPredictor("outputs/scrnet/checkpoints/best.pth",
-                          dinov3_path="/weights/dinov3_vitl16_pretrain_sat493m-eadcf0ff.pth")
-image = read_image_rgb("896_sat.jpg")                    # RGB, native size
-probability, mask = predictor.predict(image, tta=False)  # uint8 arrays at the native size
+predictor = SCRNetV2Predictor.from_checkpoint("outputs/deepglobe/checkpoints/best.pth", device="cuda")
+mask, probability = predictor.predict_mask(image_rgb)   # uint8 (0 / 255) and float32, native size
 ```
 
 ### Inspecting the refinement stages
 
-The forward pass can return every intermediate map of BRR, which is convenient for visualisation:
+The forward pass returns every intermediate map of BRR, which is convenient for visualisation:
 
 ```python
+import cv2
+import numpy as np
 import torch
-from scrnet import load_scrnet
 
-model, checkpoint = load_scrnet("outputs/scrnet/checkpoints/best.pth")  # eval mode, BRR active
-x = predictor.preprocess(image)                   # (1, 3, H, W), ImageNet-normalised
+model = predictor.model                                     # built from the checkpoint, eval mode, BRR active
+tile = cv2.resize(image_rgb, (512, 512)).astype(np.float32) / 255.0
+mean = np.array([0.485, 0.456, 0.406], dtype=np.float32)                    # ImageNet statistics
+std = np.array([0.229, 0.224, 0.225], dtype=np.float32)
+x = torch.from_numpy((tile - mean) / std).permute(2, 0, 1)[None].to("cuda")
+
 with torch.no_grad():
-    refined_logits, coarse_logits, maps = model(x, return_intermediates=True)
+    out = model(x, return_dict=True)
 
-maps["prob"]          # coarse road probability P_f
-maps["threshold"]     # per-pixel adaptive threshold τ
-maps["seed_mask"]     # soft seed mask M⁰
-maps["closed_mask"]   # after the learnable soft closing Mᴿ
-maps["boundary"]      # multi-scale boundary confidence B
-maps["grown_masks"]   # list with one mask per growing iteration
-maps["context"]       # decoder context E
+out["base_logits"]       # decoder logits L
+out["logits"]            # refined logits
+out["geo_mask"]          # refined mask M^R
+out["threshold_map"]     # adaptive probability threshold σ(Δτ)
+out["boundary_map"]      # outer-boundary map B
+out["morph_mask"]        # seed mask M⁰ (plus the optional soft closing)
 ```
 
 ## Evaluation
 
 ```bash
-python evaluate.py --pred_dir outputs/scrnet/predictions/predict --mask_dir /data/deepglobe/test/seg
+python evaluate.py --checkpoint outputs/deepglobe/checkpoints/best.pth --dataset-root /data/deepglobe --split test
 ```
 
-Pixel-level metrics — precision, recall, F1, overall accuracy, MIoU and road IoU — are accumulated in one confusion matrix over the whole test set. The topological metrics are the skeleton connectivity, APLS (SpaceNet protocol), TOPO-F1 (vertex matching along the skeletons) and the Betti-0 / Betti-1 errors. All of them are computed at the native resolution. `--no_apls` skips the slowest metric, `--workers` sets the number of processes, and the results are written to `metrics.json` next to the `predict` folder.
+The script runs the model on every tile of a split and reports three groups of metrics, all at the native tile resolution:
 
-The skeleton connectivity uses the Zhang–Suen thinning of OpenCV contrib; install `opencv-contrib-python` instead of `opencv-python` to reproduce the paper's values exactly (scikit-image is used as a fallback).
+- **pixel metrics** at the chosen threshold (`--threshold`, default 0.5): precision, recall, F1, accuracy, MIoU and road IoU, accumulated in one confusion matrix over the whole split;
+- a **threshold sweep** from 0.30 to 0.70 (step 0.05) of the same pixel metrics;
+- **topological metrics**: skeleton connectivity, APLS (SpaceNet protocol), TOPO-F1 (vertices sampled every 15 pixels along the skeletons and matched within 5 pixels) and the Betti-0 / Betti-1 errors.
 
-## Using BRR with other segmenters
+`--no-topo` skips the topological metrics and `--no-apls` only the slowest one, `--tta flip4` enables test-time augmentation, `--max-samples` limits the number of tiles, and `--save-masks` writes the binary predictions. The results are written to `evaluation_metrics.json` and `evaluation_metrics.txt`, by default in `<run>/eval_<split>` next to the checkpoint folder (`--output-dir` overrides). Every tile is evaluated once per case id, and the reference mask is looked up as `<id>_mask.png`, `<id>_mask.tif`, `<id>.png` or `<id>.tif`.
 
-BRR is a self-contained head: it takes two-class logits plus an optional context tensor and returns refined logits. Any segmenter can use it, which is how the cross-architecture experiments of the paper (U-Net, DeepLabv3+, HRNet) were run.
+## Using BRR with another segmenter
+
+BRR is a self-contained head: it takes two-class logits together with two decoder features, builds its own context from them, and returns the refined logits together with the maps its loss needs.
 
 ```python
-import torch
 import torch.nn as nn
-from scrnet import BoundaryGuidedRegionRefinement
-
-
-def context_adapter(in_channels, out_channels=8):
-    """1x1 Conv-BN-ReLU: squeeze a decoder feature to a few context channels."""
-    return nn.Sequential(
-        nn.Conv2d(in_channels, out_channels, 1, bias=False),
-        nn.BatchNorm2d(out_channels),
-        nn.ReLU(inplace=True),
-    )
+from scrnet.config import BRRConfig, LossConfig
+from scrnet.losses import SCRNetV2Loss
+from scrnet.models.brr import BRRV2PostProcessor
 
 
 class SegmenterWithBRR(nn.Module):
@@ -250,30 +254,32 @@ class SegmenterWithBRR(nn.Module):
     def __init__(self, segmenter, last_channels, skip_channels):
         super().__init__()
         self.segmenter = segmenter
-        self.decoder_context = context_adapter(last_channels)
-        self.skip_context = context_adapter(skip_channels)
-        self.brr = BoundaryGuidedRegionRefinement(num_classes=2, extra_feature_channels=16)
+        self.brr = BRRV2PostProcessor(
+            BRRConfig(), num_classes=2, decoder_feat_channels=last_channels, skip_feat_channels=skip_channels
+        )
 
     def forward(self, x):
         logits, last_feature, skip = self.segmenter(x)
-        context = torch.cat([self.decoder_context(last_feature), self.skip_context(skip)], dim=1)
-        return self.brr(logits, context)          # refined logits
+        out = self.brr(logits, last_feature, skip)
+        return {
+            "base_logits": logits,
+            "logits": out["refined_logits"],
+            "brr_active": True,
+            "boundary_logits": out["boundary_logits"],
+            "geo_mask": out["geo_mask"],
+        }
+
+
+model_out = model(x)
+loss, logs = SCRNetV2Loss(LossConfig())(model_out, target, epoch=0, brr_weight_scale=1.0)
+# target: integer labels (B, H, W) in {0, 1}; brr_weight_scale is the ramp in [0, 1]
 ```
 
-The structural loss of the head is available as a method:
-
-```python
-brr_loss, parts = model.brr.compute_loss(refined_logits, target, focal_alpha=(0.0226, 0.9774), focal_gamma=2.5)
-loss = seg_loss + 0.3 * brr_loss                  # target: integer labels (B, H, W)
-```
-
-Omit `extra_feature_channels` (or pass `extra_features=None`) to run BRR on the logits alone. The features have to be at the resolution of the logits; interpolate them otherwise.
+The two features are squeezed to the context width by 1×1 convolutions and resized to the resolution of the logits when necessary; pass `None` for either of them to run BRR on the logits and the other feature alone.
 
 ## Checkpoints
 
-A checkpoint stores the trained tensors and buffers, the model configuration, the epoch and the metrics of its best validation. The frozen DINOv3 weights are never written; they are restored from the DINOv3 file whenever a model is built, which keeps a checkpoint at the size of the trainable part. `scrnet.load_scrnet(path, dinov3_path)` builds the model from the stored configuration and returns it in eval mode with BRR active; if `dinov3_path` is omitted, the path recorded at training time is used when it still exists.
-
-Checkpoints written by the research code base (`latest.pth` / `best.pth` with a `model_info` block) load the same way — their tensor names are translated on the fly. The tables of the paper were produced with three soft-closing iterations at inference; `predict.py --morph_iterations 3` reproduces that setting, while the default is the value the model was trained with.
+A checkpoint stores the model tensors and buffers, the EMA shadow weights, the optimiser / scheduler state, the epoch with its validation summary, and the complete `ExperimentConfig`. The frozen DINOv3 weights of the DoRA layers are stored as persistent buffers, so a model is rebuilt from the checkpoint alone and inference needs no DINOv3 file. `SCRNetV2Predictor.from_checkpoint(path)` builds the model from the stored configuration, loads it strictly and returns it in eval mode with BRR active; by default the EMA weights are used. On CUDA the forward pass runs under the autocast setting recorded in the checkpoint (bf16 for the released configs), and the probabilities are combined and resized in FP32.
 
 Trained weights for the two benchmarks will be released upon publication of the paper.
 
@@ -282,24 +288,29 @@ Trained weights for the two benchmarks will be released upon publication of the 
 ```
 scrnet/
 ├── models/
-│   ├── scrnet.py         # SCRNet, SCRNetConfig, build_scrnet
-│   ├── adapter.py        # hybrid DoRA–Adapter encoder: SPM, interaction blocks, feature fusion
-│   ├── dora.py           # DoRA layers and injection into the ViT blocks
+│   ├── scrnet.py         # SCRNetV2 and build_model
+│   ├── backbone.py       # frozen DINOv3 + road-aware SPM + deformable interaction
+│   ├── blocks.py         # sub-pixel upsampling and gated fusion
+│   ├── dora.py           # DoRA layers and their injection into the ViT blocks
 │   ├── ms_deform_attn.py # multi-scale deformable attention (CUDA extension or PyTorch)
 │   ├── ops/              # source of the CUDA extension
-│   ├── scp.py            # scale-conditioned projection
-│   ├── decoder.py        # U-Net decoder
-│   └── refinement.py     # BRR and its losses
+│   ├── neck.py           # scale-conditioned projection (SCP)
+│   ├── decoder.py        # native-scale decoder with the road context bottleneck
+│   ├── brr.py            # boundary-guided region refinement
+│   └── soft_morph.py     # optional differentiable soft morphology
 ├── dinov3/               # ViT backbone used by the encoder
-├── data/dataset.py       # tiles, augmentation, road-aware sampler
-├── engine/               # training configuration and loop
-├── metrics/              # pixel, connectivity, APLS and topology metrics
-├── inference.py          # RoadPredictor
-├── evaluation.py         # evaluate_predictions
-└── weights.py            # checkpoint I/O
-configs/                  # scrnet.yaml and the ablation chain c0–c3
+├── losses/               # compound objective and soft-clDice
+├── data/dataset.py       # tiles, augmentation, tempered foreground sampler
+├── engine/               # training loop, EMA, predictor, pixel metrics
+├── metrics/              # APLS and topological metrics
+└── config.py             # ExperimentConfig
+configs/                  # deepglobe.yaml, whu.yaml and the ablation chain c0–c3
 train.py · predict.py · evaluate.py
 ```
+
+## Earlier release
+
+The initial release of this repository (1.0.0) is preserved in the git history (commit `f15fdfd`). It contains an earlier implementation of SCR-Net with a different decoder, projection neck and refinement head, trained in two stages. The current code (2.0.0) is the implementation of the paper; checkpoints of the two releases are not interchangeable.
 
 ## License
 
@@ -307,7 +318,7 @@ The SCR-Net code is released under the [GNU General Public License v3.0](LICENSE
 
 ## Acknowledgements
 
-SCR-Net builds on [DINOv3](https://github.com/facebookresearch/dinov3) (backbone and satellite-pretrained weights), [ViT-Adapter](https://github.com/czczup/ViT-Adapter) (spatial prior and interaction design), [DoRA](https://arxiv.org/abs/2402.09353) (weight-decomposed low-rank adaptation) and [Deformable DETR](https://github.com/fundamentalvision/Deformable-DETR) (multi-scale deformable attention). The evaluation implements the SpaceNet APLS protocol and the RoadTracer vertex-matching protocol.
+SCR-Net builds on [DINOv3](https://github.com/facebookresearch/dinov3) (backbone and satellite-pretrained weights), [ViT-Adapter](https://github.com/czczup/ViT-Adapter) (spatial prior and interaction design), [DoRA](https://arxiv.org/abs/2402.09353) (weight-decomposed low-rank adaptation) and [Deformable DETR](https://github.com/fundamentalvision/Deformable-DETR) (multi-scale deformable attention). The road context bottleneck adopts ideas of [D-LinkNet](https://arxiv.org/abs/1804.01901) and [Strip Pooling](https://arxiv.org/abs/2003.13328), the topology loss follows [clDice](https://arxiv.org/abs/2003.07311), and the evaluation implements the SpaceNet APLS protocol and the RoadTracer vertex-matching protocol.
 
 ## Citation
 
